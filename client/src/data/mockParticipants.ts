@@ -1,0 +1,1 @@
+export const mockNames = ['Alex Morgan', 'Jamie Patel', 'Taylor Nguyen', 'Casey Williams', 'Jordan Lee', 'Samira Ali', 'Riley Chen', 'Morgan Davis', 'Avery Johnson', 'Cameron Silva', 'Skyler Brown', 'Robin Wilson']
