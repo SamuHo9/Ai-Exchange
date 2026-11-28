@@ -267,7 +267,7 @@ export const answer = (participantId: string, questionId: string, choice: number
  let answerResult = null
  if (answerRow && (forceReveal || e.phase === 'QUESTION_RESULT' || e.phase === 'LEADERBOARD' || e.phase === 'COMPLETED')) answerResult = { ...answerStats(e.questionId!), choice: answerRow.choice as number | null, isCorrect: Boolean(answerRow.correct), baseScore: answerRow.baseScore, streakBonus: answerRow.streakBonus, earned: answerRow.earned }
  const rank = getParticipantRank(player.participant)
- return { ...player, answerSubmitted: Boolean(answerRow), answerResult, rank, avatar: participantAvatar(participantId), avatarUrl: participantAvatarUrl(participantId) }
+ return { ...player, answerQuestionId: e.questionId, answerSubmitted: Boolean(answerRow), answerResult, rank, avatar: participantAvatar(participantId), avatarUrl: participantAvatarUrl(participantId) }
  }
  export const awards = () => selectAwards(allParticipants(), listWins())
  export const eventState = () => publicEvent()

@@ -12,7 +12,21 @@ export function ScreenPage() {
  const { snapshot, connected } = useGame(); const [ms, setMs] = useState(0); const [awards, setAwards] = useState<any>(null)
  const [fullscreen, setFullscreen] = useState(false)
  const ev = snapshot?.event; const q = snapshot?.questions.find(x => x.id === ev?.questionId); const presenter = snapshot?.presenters.find(p => p.id === ev?.presenterId); const result = snapshot?.result
- useEffect(() => { const t = setInterval(() => setMs(Math.ceil((ev?.remainingMs ?? 0) / 1000)), 250); return () => clearInterval(t) }, [ev?.remainingMs, ev?.deadline])
+ useEffect(() => {
+  const baseRemaining = ev?.remainingMs ?? 0
+  if (!ev?.timerRunning) {
+   setMs(Math.ceil(baseRemaining / 1000))
+   return
+  }
+  const syncedAt = Date.now()
+  const update = () => {
+   const left = Math.max(0, baseRemaining - (Date.now() - syncedAt))
+   setMs(Math.ceil(left / 1000))
+  }
+  update()
+  const t = setInterval(update, 200)
+  return () => clearInterval(t)
+ }, [ev?.remainingMs, ev?.deadline, ev?.timerRunning, ev?.questionId])
  useEffect(() => { const complete = () => { if (snapshot?.awards) setAwards(snapshot.awards); else socket.emit('host:get-awards', (a: any) => setAwards(a?.awards ?? a)) }; socket.on('event:completed', setAwards); if (ev?.phase === 'COMPLETED') complete(); return () => { socket.off('event:completed', setAwards) } }, [ev?.phase])
  useEffect(() => { const onFs = () => setFullscreen(Boolean(document.fullscreenElement)); document.addEventListener('fullscreenchange', onFs); return () => document.removeEventListener('fullscreenchange', onFs) }, [])
  const toggleFullscreen = () => { if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined); else void document.documentElement.requestFullscreen().catch(() => undefined) }

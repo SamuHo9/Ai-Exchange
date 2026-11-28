@@ -16,16 +16,32 @@ export function PlayerPage() {
  const [celebration, setCelebration] = useState(0)
  const event = snapshot?.event; const question = snapshot?.questions.find(q => q.id === event?.questionId); const presenter = snapshot?.presenters.find(p => p.id === event?.presenterId)
  const phase = event?.phase
- useEffect(() => { const update = () => setSeconds(Math.ceil((event?.remainingMs ?? 0) / 1000)); update(); const timer = setInterval(update, 250); return () => clearInterval(timer) }, [event?.remainingMs, event?.deadline])
+ useEffect(() => {
+  const baseRemaining = event?.remainingMs ?? 0
+  if (!event?.timerRunning) {
+   setSeconds(Math.ceil(baseRemaining / 1000))
+   return
+  }
+  const syncedAt = Date.now()
+  const update = () => {
+   const left = Math.max(0, baseRemaining - (Date.now() - syncedAt))
+   setSeconds(Math.ceil(left / 1000))
+  }
+  update()
+  const timer = setInterval(update, 200)
+  return () => clearInterval(timer)
+ }, [event?.remainingMs, event?.deadline, event?.timerRunning, event?.questionId])
  useEffect(() => { const win = (value: any) => { if (value.participantId === player?.participant.id) { setNotice(`Bingo! You completed ${value.lineCount} new line${value.lineCount > 1 ? 's' : ''}.`); setCelebration(c => c + 1); setTimeout(() => setNotice(''), 5000) } }; socket.on('bingo:new-winner', win); return () => { socket.off('bingo:new-winner', win) } }, [player?.participant.id])
  useEffect(() => { if (!notice && !message) return; const t = setTimeout(() => { setNotice(''); setMessage('') }, 6000); return () => clearTimeout(t) }, [notice, message])
  // Correct-answer celebration: fires ONLY when the server result says this
  // player's answer was correct (never before the official reveal).
- const isCorrectReveal = Boolean(player?.answerResult?.isCorrect)
- useEffect(() => { if (isCorrectReveal) setCelebration(c => c + 1) }, [player?.answerResult?.isCorrect])
+ const isCurrentQ = Boolean(event?.questionId && player?.answerQuestionId === event.questionId)
+ const isCorrectReveal = Boolean(isCurrentQ && player?.answerResult?.isCorrect)
+ useEffect(() => { if (isCorrectReveal) setCelebration(c => c + 1) }, [isCorrectReveal, event?.questionId])
+ useEffect(() => { submitting.current = false }, [event?.questionId])
  const ceremony = phase === 'COMPLETED' ? event?.awardCeremony : null
- if (!player) return <Shell><div className="page-wrap"><Empty title="Join the event first" detail="Your player profile and Bingo board will appear here."/><div className="center"><a className="button primary" href="/">Go to join page →</a></div></div></Shell>
- const submitted = player.answerSubmitted && event?.questionId
+ if (!player) return <Shell showNav={false}><div className="page-wrap"><Empty title="Join the event first" detail="Your player profile and Bingo board will appear here."/><div className="center"><a className="button primary" href="/">Go to join page →</a></div></div></Shell>
+ const submitted = Boolean(player.answerSubmitted && isCurrentQ)
  const resultVisible = Boolean(submitted && player.answerResult)
  const questionVisible = ['QUESTION_ACTIVE', 'QUESTION_RESULT', 'LEADERBOARD', 'COMPLETED'].includes(phase ?? '')
  const canAnswer = phase === 'QUESTION_ACTIVE' && !submitted && !submitting.current
@@ -38,7 +54,7 @@ export function PlayerPage() {
  else setMessage('')
  })
  }
- return <Shell><div className="page-wrap">
+ return <Shell showNav={false}><div className="page-wrap">
  <div className="player-heading"><div><div className="eyebrow">AI EXCHANGE 2026 · {en.slogan} <ConnectionStatus connected={connected}/></div><h1>Good to see you, {player.participant.name.split(' ')[0]}.</h1></div><div className="mini-profile"><ParticipantAvatar participant={player.participant} avatarUrl={player.avatarUrl}/><span>{player.participant.employeeId}</span><button className="help-link" onClick={() => setShowHelp(true)} aria-label="How to play">?</button></div></div>
  <div className="stat-grid"><Card className="stat-card green-tint"><span>YOUR SCORE</span><b>{player.participant.score.toLocaleString()}</b><small>points earned</small></Card><Card className="stat-card"><span>CURRENT RANK</span><b>#{player.rank || '—'}</b><small>of {event?.participantCount ?? snapshot?.participants.length ?? 0} players</small></Card><Card className="stat-card violet-tint"><span>CURRENT STREAK</span><b>{player.participant.streak} <i>✦</i></b><small>correct in a row</small></Card></div>
  {ceremony
@@ -118,8 +134,9 @@ function YourAwards({ awards, playerId }: { awards: any; playerId?: string }) {
 function podium(items: Participant[]): Participant[] { return (items ?? []).slice(0, 3) }
 
 export function QuizTab({ phase, question, presenter, player, seconds, canAnswer, submit, snapshot }: { phase?: string; question?: any; presenter?: any; player: any; seconds: number; canAnswer: boolean; submit: (choice: number) => void; snapshot?: any }) {
- const submitted = player.answerSubmitted && Boolean(snapshot?.event?.questionId)
- const resultVisible = Boolean(submitted && player.answerResult)
+ const isCurrentQ = Boolean(snapshot?.event?.questionId && player.answerQuestionId === snapshot.event.questionId)
+ const submitted = Boolean(player.answerSubmitted && isCurrentQ)
+ const resultVisible = Boolean(submitted && isCurrentQ && player.answerResult)
  if (!question) {
  const done = phase === 'COMPLETED'
  return <Card className="question-card"><div className="question-idle"><div className="question-symbol">✦</div><Pill tone={done ? 'gold' : 'blue'}>{done ? 'EVENT COMPLETE' : presenter?.title ?? 'READY WHEN YOU ARE'}</Pill><h2>{done ? 'That’s a wrap!' : 'Stay curious.'}</h2><p>{done ? 'Thanks for playing the AI Exchange 2026.' : 'Your next quiz question will appear here.'}</p></div></Card>
@@ -131,7 +148,23 @@ export function QuizTab({ phase, question, presenter, player, seconds, canAnswer
  const isWrongSelected = resultVisible && !player.answerResult?.isCorrect && index === player.answerResult?.choice
  const isMine = isCorrectChoice && Boolean(player.answerResult?.isCorrect)
  return <button key={choice} disabled={!canAnswer} className={`answer-button ${isCorrectChoice ? 'answer-correct' : ''} ${isWrongSelected ? 'answer-wrong' : ''} ${isMine ? 'answer-mine' : ''}`} onClick={() => submit(index)}><span className="choice-key">{String.fromCharCode(65 + index)}</span>{choice}{isCorrectChoice && <span className="answer-mark">✓</span>}{isWrongSelected && <span className="answer-mark wrong">✕</span>}</button>
- })}</div>{submitted ? <div className={`submitted-note ${resultVisible && player.answerResult && !player.answerResult.isCorrect ? 'wrong' : ''}`}>{resultVisible && player.answerResult && !player.answerResult.isCorrect ? '✕' : '✓'} &nbsp;{en.submitted}{resultVisible && player.answerResult && <> · {player.answerResult.isCorrect ? 'Correct!' : 'Not quite.'} +{player.answerResult.earned} points</>}</div> : phase === 'QUESTION_ACTIVE' ? <div className="muted question-hint">Choose one answer. Results are revealed by the host.</div> : <div className="waiting-note">The answer window has closed.</div>}</Card>
+ })}</div>{submitted ? (
+  resultVisible && player.answerResult && player.answerResult.isCorrect ? (
+   <div className="submitted-note score-pop-card">
+    <div className="score-pop-head">
+     <span>✓ &nbsp;Correct!</span>
+     <b className="score-pop-total">+{player.answerResult.earned.toLocaleString()} pts</b>
+    </div>
+    <div className="score-pop-breakdown">
+     <span>Speed &amp; Base <b>+{player.answerResult.baseScore.toLocaleString()}</b></span>
+     <span>·</span>
+     <span>Streak 🔥 <b>+{player.answerResult.streakBonus.toLocaleString()}</b></span>
+    </div>
+   </div>
+  ) : (
+   <div className={`submitted-note ${resultVisible && player.answerResult && !player.answerResult.isCorrect ? 'wrong' : ''}`}>{resultVisible && player.answerResult && !player.answerResult.isCorrect ? '✕' : '✓'} &nbsp;{en.submitted}{resultVisible && player.answerResult && <> · Not quite. +{player.answerResult.earned} points</>}</div>
+  )
+ ) : phase === 'QUESTION_ACTIVE' ? <div className="muted question-hint">Choose one answer. Results are revealed by the host.</div> : <div className="waiting-note">The answer window has closed.</div>}</Card>
  }
 
 export function Leaderboard({ items, selfId }: { items: any[]; selfId?: string }) {

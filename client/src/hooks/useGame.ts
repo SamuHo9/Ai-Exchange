@@ -33,7 +33,17 @@ export function useGame() {
  const [connected, setConnected] = useState(socket.connected)
  const [message, setMessage] = useState('')
  useEffect(() => {
- const onSnap = (value: Snapshot) => setSnapshot(value)
+ const onSnap = (value: Snapshot) => {
+  setSnapshot(value)
+  setPlayer(prev => {
+   if (!prev) return prev
+   const qid = value.event?.questionId ?? null
+   if (prev.answerQuestionId !== qid) {
+    return { ...prev, answerQuestionId: qid, answerSubmitted: false, answerResult: null }
+   }
+   return prev
+  })
+ }
  const onPlayer = (value: PlayerState) => setPlayer(value)
  const onAvatar = (value: AvatarInfo) => {
  // Targeted avatar update for THIS participant (built-in pick or photo upload).
