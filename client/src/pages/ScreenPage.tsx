@@ -27,7 +27,7 @@ export function ScreenPage() {
   const t = setInterval(update, 200)
   return () => clearInterval(t)
  }, [ev?.remainingMs, ev?.deadline, ev?.timerRunning, ev?.questionId])
- useEffect(() => { const complete = () => { if (snapshot?.awards) setAwards(snapshot.awards); else socket.emit('host:get-awards', (a: any) => setAwards(a?.awards ?? a)) }; socket.on('event:completed', setAwards); if (ev?.phase === 'COMPLETED') complete(); return () => { socket.off('event:completed', setAwards) } }, [ev?.phase])
+ useEffect(() => { if (ev?.phase === 'COMPLETED' && snapshot?.awards) setAwards(snapshot.awards); const onDone = (a: any) => setAwards(a); socket.on('event:completed', onDone); return () => { socket.off('event:completed', onDone) } }, [ev?.phase, snapshot?.awards])
  useEffect(() => { const onFs = () => setFullscreen(Boolean(document.fullscreenElement)); document.addEventListener('fullscreenchange', onFs); return () => document.removeEventListener('fullscreenchange', onFs) }, [])
  const toggleFullscreen = () => { if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined); else void document.documentElement.requestFullscreen().catch(() => undefined) }
  const joinUrl = `${window.location.protocol}//${window.location.host}`

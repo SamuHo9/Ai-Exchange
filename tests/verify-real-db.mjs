@@ -50,9 +50,9 @@
 
   
 
- // 4. Short GID rejected with the friendly message, nothing created.
- const d = await ack('participant:join', { name: 'Short', employeeId: '12345' })
- check('5-digit GID rejected with clear message', d?.ok === false && /6 numeric digits/i.test(d?.error ?? ''), JSON.stringify(d)?.slice(0, 140))
+ // 4. Invalid symbol ID rejected with the friendly message, nothing created.
+ const d = await ack('participant:join', { name: 'Bad', employeeId: 'bad!id' })
+ check('invalid symbol ID rejected with clear message', d?.ok === false && /1–64 characters/i.test(d?.error ?? ''), JSON.stringify(d)?.slice(0, 140))
 
   
 

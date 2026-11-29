@@ -3,9 +3,8 @@ import { useEffect, useRef, useState } from 'react'
  import { useGame } from '../hooks/useGame'
  import { socket, emitWithAck } from '../services/socket'
  import { Leaderboard } from './PlayerPage'
- import { HOST_ACTIONS, type HostAction } from '../../../server/src/services/eventStateService'
+ import { HOST_ACTIONS, type HostAction, type Presenter, type Question } from '../types/game'
  import { en } from '../i18n/en'
- import type { Presenter, Question } from '../types/game'
 
 /** Actions that need a payload (id + data) instead of the plain hostAction convention. */
  const CONTENT_EVENTS: Record<string, string> = {
@@ -28,7 +27,24 @@ export function HostPage() {
  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
  useEffect(() => { const ok = () => { setAuthed(true); sessionStorage.setItem('host-auth', 'yes') }; socket.on('host:authenticated', ok); return () => { socket.off('host:authenticated', ok) } }, [])
- useEffect(() => { const authenticate = () => { const savedPin = sessionStorage.getItem('host-pin'); if (sessionStorage.getItem('host-auth') === 'yes' && savedPin) socket.emit('host:authenticate', savedPin) }; socket.on('connect', authenticate); authenticate(); return () => { socket.off('connect', authenticate) } }, [])
+ useEffect(() => {
+  const authenticate = () => {
+   const savedPin = sessionStorage.getItem('host-pin')
+   if (sessionStorage.getItem('host-auth') === 'yes' && savedPin) {
+    void emitWithAck('host:authenticate', savedPin).then(r => {
+     if (!r.ok) {
+      sessionStorage.removeItem('host-auth')
+      sessionStorage.removeItem('host-pin')
+      setAuthed(false)
+      setAuthError(r.error)
+     }
+    })
+   }
+  }
+  socket.on('connect', authenticate)
+  if (socket.connected) authenticate()
+  return () => { socket.off('connect', authenticate) }
+ }, [])
  useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current) }, [])
 
  const ev = snapshot?.event
@@ -76,7 +92,7 @@ export function HostPage() {
 
  if (!authed) {
 
- return <Shell><div className="pin-wrap"><Card className="pin-card"><div className="form-icon">⌑</div><div className="eyebrow">HOST ACCESS · AI EXCHANGE 2026</div><h1>Control room</h1><p className="muted">Enter the host PIN to manage this event.</p><form onSubmit={e => { e.preventDefault(); if (authBusy || !pin) return; setAuthBusy(true); void emitWithAck('host:authenticate', pin).then(r => { setAuthBusy(false); if (!r.ok) { setAuthError(r.error) } else { sessionStorage.setItem('host-pin', pin); setAuthError('') } }) }}><label>Host PIN<input type="password" value={pin} onChange={e => setPin(e.target.value)} placeholder="Enter host PIN" inputMode="numeric" autoFocus disabled={authBusy} aria-label="Host PIN"/></label><Button type="submit" loading={authBusy} loadingLabel="Unlocking…">Unlock host controls →</Button></form><small>Configured via HOST_PIN on the server (default: 2468 for local demo)</small>{authError && <div className="error-note" role="alert">{authError}</div>}</Card></div></Shell>
+ return <Shell><div className="pin-wrap"><Card className="pin-card"><div className="form-icon">⌑</div><div className="eyebrow">HOST ACCESS · AI EXCHANGE 2026</div><h1>Control room</h1><p className="muted">Enter the host PIN to manage this event.</p><form onSubmit={e => { e.preventDefault(); if (authBusy || !pin) return; setAuthBusy(true); void emitWithAck('host:authenticate', pin).then(r => { setAuthBusy(false); if (!r.ok) { setAuthError(r.error) } else { sessionStorage.setItem('host-pin', pin); setAuthError('') } }) }}><label>Host PIN<input type="password" value={pin} onChange={e => setPin(e.target.value)} placeholder="Enter host PIN" inputMode="numeric" autoFocus disabled={authBusy} aria-label="Host PIN"/></label><Button type="submit" loading={authBusy} loadingLabel="Unlocking…">Unlock host controls →</Button></form><small>Configured via HOST_PIN on the server</small>{authError && <div className="error-note" role="alert">{authError}</div>}</Card></div></Shell>
  }
 
  const simulatedCount = (ev as any)?.simulatedCount ?? snapshot?.participants.filter(p => p.simulated).length ?? 0
@@ -89,7 +105,7 @@ export function HostPage() {
  <Card className="event-status">
  <div className="status-head"><div><div className="eyebrow">CURRENT EVENT STATE</div><h2>{phase?.replaceAll('_', ' ') ?? 'CONNECTING'}</h2><small className="muted">Next valid action: <b>{nextValidAction}</b></small></div><Pill tone={phase === 'QUESTION_ACTIVE' ? 'green' : 'blue'}>{phase ?? 'LOADING'}</Pill></div>
  <div className="status-columns"><div><small>PRESENTER</small><b>{presenter ? `${presenter.name} · ${presenter.title}` : 'Not selected'}</b></div><div><small>QUESTION</small><b>{question ? `Q${question.number} · ${question.text}` : '—'}</b></div><div><small>PLAYERS</small><b>{ev?.connectedCount ?? 0} connected / {ev?.participantCount ?? 0} joined</b></div><div><small>ANSWERS</small><b>{ev?.submittedCount ?? 0} submitted</b></div></div>
- <div className="status-columns"><div><small>QUESTION PROGRESS</small><b>{ev?.questionId ? `Q${question?.number} of ${segmentQuestions.length} in this segment` : `Q ${(ev?.questionIndex ?? 0) + 1} of ${segmentQuestions.length} next`}</b></div><div><small>REMAINING TIME</small><b>{ev?.remainingMs != null ? `${Math.ceil(ev.remainingMs / 1000)}s ${ev.timerRunning ? '(running)' : '(paused)'}` : '—'}</b></div><div><small>BINGO LINES COMPLETED</small><b>{totalLines(snapshot?.participants)}</b></div><div><small>SIMULATED PLAYERS</small><b>{simulatedCount}</b></div></div>
+ <div className="status-columns"><div><small>QUESTION PROGRESS</small><b>{ev?.questionId ? `Q${question?.number} of ${segmentQuestions.length} in this segment` : `Q ${(ev?.questionIndex ?? 0) + 1} of ${segmentQuestions.length} next`}</b></div><div><small>REMAINING TIME</small><b>{ev?.remainingMs != null ? `${Math.ceil(ev.remainingMs / 1000)}s ${ev.timerRunning ? '(running)' : '(paused)'}` : '—'}</b></div><div><small>BINGO LINES COMPLETED</small><b>{ev?.totalBingoLines ?? totalLines(snapshot?.participants)}</b></div><div><small>SIMULATED PLAYERS</small><b>{simulatedCount}</b></div></div>
  </Card>
  {contentOpen && <ContentManager snapshot={snapshot} anyBusy={anyBusy} runContent={runContent} ask={ask} close={() => setContentOpen(false)}/>}
  {ceremonyStage && <CeremonyControls stage={ceremonyStage} anyBusy={anyBusy} busy={busy} run={run} ask={ask} can={can}/>}
@@ -175,8 +191,8 @@ export function HostPage() {
  }
 
 function ContentManager({ snapshot, anyBusy, runContent, ask, close }: ContentProps) {
- const [editingPresenter, setEditingPresenter] = useState<Presenter | 'new' | null>(null)
- const [qDraft, setQDraft] = useState<Question | 'new' | null>(null)
+ const [editingPresenterId, setEditingPresenterId] = useState<string | 'new' | null>(null)
+ const [qDraft, setQDraft] = useState<{ mode: 'new'; presenterId: string } | { mode: 'edit'; id: string } | null>(null)
  const presenters: Presenter[] = snapshot?.presenters ?? []
  const questions: Question[] = snapshot?.questions ?? []
  const phase = snapshot?.event?.phase
@@ -195,22 +211,22 @@ function ContentManager({ snapshot, anyBusy, runContent, ask, close }: ContentPr
  {contentLocked && <div className="info-note" role="status">{en.content.lockedCompleted}</div>}
  {presenters.map((p, pi) => {
  const pqs = questions.filter(q => q.presenterId === p.id)
- const editingThis = editingPresenter === p
+ const editingThis = editingPresenterId === p.id
  return (
  <div className="content-presenter" key={p.id}>
  <div className="content-presenter-head">
  {editingThis
- ? <PresenterForm initial={p} busy={anyBusy} save={(name, title) => { runContent(CONTENT_EVENTS.presenterUpdate, { id: p.id, name, title }, `Presenter ${name} updated`, 'Saving…'); setEditingPresenter(null) }} cancel={() => setEditingPresenter(null)}/>
+ ? <PresenterForm initial={p} busy={anyBusy} save={(name, title) => { runContent(CONTENT_EVENTS.presenterUpdate, { id: p.id, name, title }, `Presenter ${name} updated`, 'Saving…'); setEditingPresenterId(null) }} cancel={() => setEditingPresenterId(null)}/>
  : <><div className="content-presenter-id"><b>{p.order}.</b> {p.name} <small>{p.title}</small></div>
  <div className="content-presenter-actions">
- <Button variant="ghost" disabled={contentLocked || anyBusy} onClick={() => setEditingPresenter(p)} title={en.content.edit}>✎ {en.content.edit}</Button>
+ <Button variant="ghost" disabled={contentLocked || anyBusy} onClick={() => setEditingPresenterId(p.id)} title={en.content.edit}>✎ {en.content.edit}</Button>
  <Button variant="ghost" disabled={contentLocked || anyBusy || pqs.some(q => lockReason(q))} onClick={() => ask({ title: `Delete ${p.name}?`, body: en.content.confirmDeletePresenter, confirmLabel: en.content.delete, danger: true, onConfirm: () => runContent(CONTENT_EVENTS.presenterDelete, { id: p.id }, `Presenter ${p.name} deleted`, 'Deleting…') })} title={pqs.some(q => lockReason(q)) ? en.content.lockedPlayed : undefined}>🗑 {en.content.delete}</Button>
  </div></>}
  </div>
  <div className="content-questions">
  {pqs.map((q, qi) => {
  const reason = lockReason(q)
- const editingQ = qDraft === q
+ const editingQ = qDraft?.mode === 'edit' && qDraft.id === q.id
  return (
  <div className={`content-question ${reason ? 'locked' : ''}`} key={q.id}>
  {editingQ
@@ -219,21 +235,21 @@ function ContentManager({ snapshot, anyBusy, runContent, ask, close }: ContentPr
  <div className="content-q-actions">
  <button className="mini-action" disabled={contentLocked || anyBusy || Boolean(reason) || qi === 0} title={reason ?? (qi === 0 ? 'Already first' : 'Move up')} onClick={() => runContent(CONTENT_EVENTS.questionMove, { id: q.id, direction: 'up' }, 'Question moved up', 'Moving…')}>▲</button>
  <button className="mini-action" disabled={contentLocked || anyBusy || Boolean(reason) || qi === pqs.length - 1} title={reason ?? (qi === pqs.length - 1 ? 'Already last' : 'Move down')} onClick={() => runContent(CONTENT_EVENTS.questionMove, { id: q.id, direction: 'down' }, 'Question moved down', 'Moving…')}>▼</button>
- <Button variant="ghost" disabled={contentLocked || anyBusy || Boolean(reason)} onClick={() => setQDraft(q)} title={reason ?? en.content.edit}>✎</Button>
+ <Button variant="ghost" disabled={contentLocked || anyBusy || Boolean(reason)} onClick={() => setQDraft({ mode: 'edit', id: q.id })} title={reason ?? en.content.edit}>✎</Button>
  <Button variant="ghost" disabled={contentLocked || anyBusy || Boolean(reason)} onClick={() => ask({ title: `Delete Q${q.number}?`, body: en.content.confirmDeleteQuestion, confirmLabel: en.content.delete, danger: true, onConfirm: () => runContent(CONTENT_EVENTS.questionDelete, { id: q.id }, `Question Q${q.number} deleted`, 'Deleting…') })} title={reason ?? en.content.delete}>🗑</Button>
  </div>
  {reason && <Pill tone="gold">{reason}</Pill>}</>}
  </div>
  )
  })}
- <Button variant="outline" disabled={contentLocked || anyBusy} onClick={() => setQDraft('new')} loading={false}>＋ {en.content.addQuestion}</Button>
- {qDraft === 'new' && <QuestionForm initial={undefined} presenterId={p.id} nextNumber={Math.max(0, ...questions.map(x => x.number)) + 1} busy={anyBusy} save={(draft) => { runContent(CONTENT_EVENTS.questionCreate, { presenterId: p.id, ...draft }, 'Question added', 'Saving…'); setQDraft(null) }} cancel={() => setQDraft(null)}/>}
+ <Button variant="outline" disabled={contentLocked || anyBusy} onClick={() => setQDraft({ mode: 'new', presenterId: p.id })} loading={false}>＋ {en.content.addQuestion}</Button>
+ {qDraft?.mode === 'new' && qDraft.presenterId === p.id && <QuestionForm initial={undefined} presenterId={p.id} nextNumber={Math.max(0, ...questions.map(x => x.number)) + 1} busy={anyBusy} save={(draft) => { runContent(CONTENT_EVENTS.questionCreate, { presenterId: p.id, ...draft }, 'Question added', 'Saving…'); setQDraft(null) }} cancel={() => setQDraft(null)}/>}
  </div>
- {pi === presenters.length - 1 && !editingPresenter && <Button variant="outline" disabled={contentLocked || anyBusy} onClick={() => setEditingPresenter('new')}>＋ {en.content.addPresenter}</Button>}
+ {pi === presenters.length - 1 && !editingPresenterId && <Button variant="outline" disabled={contentLocked || anyBusy} onClick={() => setEditingPresenterId('new')}>＋ {en.content.addPresenter}</Button>}
  </div>
  )
  })}
- {editingPresenter === 'new' && <div className="content-presenter"><PresenterForm initial={undefined} nextOrder={presenters.length + 1} busy={anyBusy} save={(name, title) => { runContent(CONTENT_EVENTS.presenterCreate, { name, title }, `Presenter ${name} added`, 'Saving…'); setEditingPresenter(null) }} cancel={() => setEditingPresenter(null)}/></div>}
+ {editingPresenterId === 'new' && <div className="content-presenter"><PresenterForm initial={undefined} nextOrder={presenters.length + 1} busy={anyBusy} save={(name, title) => { runContent(CONTENT_EVENTS.presenterCreate, { name, title }, `Presenter ${name} added`, 'Saving…'); setEditingPresenterId(null) }} cancel={() => setEditingPresenterId(null)}/></div>}
  </Card>
  )
  }

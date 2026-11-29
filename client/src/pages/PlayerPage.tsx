@@ -33,16 +33,17 @@ export function PlayerPage() {
  }, [event?.remainingMs, event?.deadline, event?.timerRunning, event?.questionId])
  useEffect(() => { const win = (value: any) => { if (value.participantId === player?.participant.id) { setNotice(`Bingo! You completed ${value.lineCount} new line${value.lineCount > 1 ? 's' : ''}.`); setCelebration(c => c + 1); setTimeout(() => setNotice(''), 5000) } }; socket.on('bingo:new-winner', win); return () => { socket.off('bingo:new-winner', win) } }, [player?.participant.id])
  useEffect(() => { if (!notice && !message) return; const t = setTimeout(() => { setNotice(''); setMessage('') }, 6000); return () => clearTimeout(t) }, [notice, message])
- // Correct-answer celebration: fires ONLY when the server result says this
- // player's answer was correct (never before the official reveal).
+ // Correct-answer celebration: fires ONLY after the question has closed / been revealed
+ // and the server result says this player's answer was correct.
+ const isRevealed = phase === 'QUESTION_RESULT' || phase === 'LEADERBOARD' || phase === 'COMPLETED'
  const isCurrentQ = Boolean(event?.questionId && player?.answerQuestionId === event.questionId)
- const isCorrectReveal = Boolean(isCurrentQ && player?.answerResult?.isCorrect)
+ const isCorrectReveal = Boolean(isRevealed && isCurrentQ && player?.answerResult?.isCorrect)
  useEffect(() => { if (isCorrectReveal) setCelebration(c => c + 1) }, [isCorrectReveal, event?.questionId])
  useEffect(() => { submitting.current = false }, [event?.questionId])
  const ceremony = phase === 'COMPLETED' ? event?.awardCeremony : null
  if (!player) return <Shell showNav={false}><div className="page-wrap"><Empty title="Join the event first" detail="Your player profile and Bingo board will appear here."/><div className="center"><a className="button primary" href="/">Go to join page →</a></div></div></Shell>
  const submitted = Boolean(player.answerSubmitted && isCurrentQ)
- const resultVisible = Boolean(submitted && player.answerResult)
+ const resultVisible = Boolean(isRevealed && submitted && player.answerResult)
  const questionVisible = ['QUESTION_ACTIVE', 'QUESTION_RESULT', 'LEADERBOARD', 'COMPLETED'].includes(phase ?? '')
  const canAnswer = phase === 'QUESTION_ACTIVE' && !submitted && !submitting.current
  const submit = (choice: number) => {
@@ -58,7 +59,7 @@ export function PlayerPage() {
  <div className="player-heading"><div><div className="eyebrow">AI EXCHANGE 2026 · {en.slogan} <ConnectionStatus connected={connected}/></div><h1>Good to see you, {player.participant.name.split(' ')[0]}.</h1></div><div className="mini-profile"><ParticipantAvatar participant={player.participant} avatarUrl={player.avatarUrl}/><span>{player.participant.employeeId}</span><button className="help-link" onClick={() => setShowHelp(true)} aria-label="How to play">?</button></div></div>
  <div className="stat-grid"><Card className="stat-card green-tint"><span>YOUR SCORE</span><b>{player.participant.score.toLocaleString()}</b><small>points earned</small></Card><Card className="stat-card"><span>CURRENT RANK</span><b>#{player.rank || '—'}</b><small>of {event?.participantCount ?? snapshot?.participants.length ?? 0} players</small></Card><Card className="stat-card violet-tint"><span>CURRENT STREAK</span><b>{player.participant.streak} <i>✦</i></b><small>correct in a row</small></Card></div>
  {ceremony
- ? <CeremonyView stage={ceremony} awards={snapshot?.awards} podium={podium(snapshot?.leaderBoard ?? [])}/>
+ ? <CeremonyView stage={ceremony} awards={snapshot?.awards} podium={podium(snapshot?.leaderBoard ?? [])} playerId={player.participant.id}/>
  : <>
  <div className="tabs"><button className={tab === 'quiz' ? 'selected' : ''} onClick={() => setTab('quiz')}>◉ &nbsp;{en.quiz}</button><button className={tab === 'bingo' ? 'selected' : ''} onClick={() => setTab('bingo')}>▦ &nbsp;{en.bingo} <span className="tab-count">{player.completedLines.length}</span></button><button className={tab === 'leaderboard' ? 'selected' : ''} onClick={() => setTab('leaderboard')}>♧ &nbsp;{en.leaderboard}</button></div>
  {notice && <div className="bingo-toast">✦ &nbsp;{notice}</div>}{message && <div className="error-note">{message}</div>}
@@ -72,18 +73,16 @@ export function PlayerPage() {
  }
 
 /** Player-side award ceremony view (server stage drives everything). */
- function CeremonyView({ stage, awards, podium }: { stage: string; awards: any; podium: Participant[] }) {
- const myId = (id: string | undefined | null) => id
- const mine = (award: Participant | null) => award && myId(award.id)
+ function CeremonyView({ stage, awards, podium, playerId }: { stage: string; awards: any; podium: Participant[]; playerId: string }) {
  return (
  <Card className={`ceremony-view ceremony-${stage.toLowerCase().replace(/_/g, '-')}`}>
  <Celebration trigger={stage === 'FINAL_PODIUM' ? 1 : 0}/>
- {stage === 'AWARDS_READY' && <><div className="question-symbol">🏆</div><Pill tone="gold">AWARDS READY</Pill><h2>{en.ceremony.ready}</h2><p className="muted">Stay here — the host is about to start the award ceremony.</p>{awards && <YourAwards awards={awards} playerId={undefined}/>}</>}
+ {stage === 'AWARDS_READY' && <><div className="question-symbol">🏆</div><Pill tone="gold">AWARDS READY</Pill><h2>{en.ceremony.ready}</h2><p className="muted">Stay here — the host is about to start the award ceremony.</p></>}
  {stage === 'CEREMONY_INTRO' && <><div className="question-symbol">✦</div><Pill tone="gold">AWARD CEREMONY</Pill><h2>{en.ceremony.intro}</h2><p className="muted">The winners of AI Exchange 2026 will be revealed one by one.</p></>}
  {stage === 'REVEAL_BINGO_MASTER' && <AwardReveal label="BINGO MASTER" icon="▦" person={awards?.bingoMaster} empty="No Bingo winner this time."/>}
  {stage === 'REVEAL_FIRST_BINGO' && <AwardReveal label="FIRST BINGO" icon="✦" person={awards?.firstBingo} empty="No Bingo winner this time."/>}
  {stage === 'REVEAL_QUIZ_CHAMPION' && <AwardReveal label="QUIZ CHAMPION" icon="🏆" person={awards?.quizChampion} empty="—"/>}
- {stage === 'FINAL_PODIUM' && <><div className="eyebrow">FINAL PODIUM</div><h2>The winners of AI Exchange 2026</h2><PodiumView podium={podium}/><YourAwards awards={awards} playerId={undefined}/><div className="final-slogan">Find Opportunities · Adopt AI · Share & Scale · Transform Together</div></>}
+ {stage === 'FINAL_PODIUM' && <><div className="eyebrow">FINAL PODIUM</div><h2>The winners of AI Exchange 2026</h2><PodiumView podium={podium}/><YourAwards awards={awards} playerId={playerId}/><div className="final-slogan">Find Opportunities · Adopt AI · Share & Scale · Transform Together</div></>}
  </Card>
  )
  }
@@ -120,23 +119,22 @@ function PodiumView({ podium }: { podium: Participant[] }) {
  }
 
 function YourAwards({ awards, playerId }: { awards: any; playerId?: string }) {
- // The player's own id is resolved from the award objects' name match — but
- // the simplest robust signal is: highlight if any award carries our name.
- if (!awards) return null
+ if (!awards || !playerId) return null
  const parts: string[] = []
- if (awards.quizChampion) parts.push('Quiz Champion 🏆')
- if (awards.firstBingo) parts.push('First Bingo ✦')
- if (awards.bingoMaster) parts.push('Bingo Master ▦')
+ if (awards.quizChampion?.id === playerId) parts.push('Quiz Champion 🏆')
+ if (awards.firstBingo?.id === playerId) parts.push('First Bingo ✦')
+ if (awards.bingoMaster?.id === playerId) parts.push('Bingo Master ▦')
  if (!parts.length) return null
- return <div className="player-awards"><div className="eyebrow">THIS EVENT'S AWARDS</div><p className="muted">{parts.join(' · ')}</p></div>
+ return <div className="player-awards"><div className="eyebrow">YOUR AWARDS</div><p className="muted">Congratulations! You won: <b>{parts.join(' · ')}</b></p></div>
  }
 
 function podium(items: Participant[]): Participant[] { return (items ?? []).slice(0, 3) }
 
 export function QuizTab({ phase, question, presenter, player, seconds, canAnswer, submit, snapshot }: { phase?: string; question?: any; presenter?: any; player: any; seconds: number; canAnswer: boolean; submit: (choice: number) => void; snapshot?: any }) {
+ const isRevealed = phase === 'QUESTION_RESULT' || phase === 'LEADERBOARD' || phase === 'COMPLETED'
  const isCurrentQ = Boolean(snapshot?.event?.questionId && player.answerQuestionId === snapshot.event.questionId)
  const submitted = Boolean(player.answerSubmitted && isCurrentQ)
- const resultVisible = Boolean(submitted && isCurrentQ && player.answerResult)
+ const resultVisible = Boolean(isRevealed && submitted && isCurrentQ && player.answerResult)
  if (!question) {
  const done = phase === 'COMPLETED'
  return <Card className="question-card"><div className="question-idle"><div className="question-symbol">✦</div><Pill tone={done ? 'gold' : 'blue'}>{done ? 'EVENT COMPLETE' : presenter?.title ?? 'READY WHEN YOU ARE'}</Pill><h2>{done ? 'That’s a wrap!' : 'Stay curious.'}</h2><p>{done ? 'Thanks for playing the AI Exchange 2026.' : 'Your next quiz question will appear here.'}</p></div></Card>

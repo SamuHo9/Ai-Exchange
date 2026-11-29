@@ -26,6 +26,7 @@ const path = resolve(process.env.DATABASE_PATH ?? './data/demo.sqlite')
  try { db.exec('ALTER TABLE participants ADD COLUMN active INTEGER NOT NULL DEFAULT 1') } catch { /* Existing local DB already has active column. */ }
  try { db.exec('ALTER TABLE participants ADD COLUMN avatar TEXT NOT NULL DEFAULT \'nova\'') } catch { /* Existing local DB already has avatar column. */ }
  try { db.exec('ALTER TABLE participants ADD COLUMN pinHash TEXT NOT NULL DEFAULT \'\'') } catch { /* Existing local DB already has pinHash column. */ }
+ try { db.exec('ALTER TABLE avatar_media ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0') } catch { /* Existing local DB already has updatedAt column. */ }
  // Identifier matching is case-insensitive: a case-folded partial unique index keeps
  // join idempotent at the database level even across differently-cased duplicates.
  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS participants_active_employee_nocase_unique ON participants(lower(employeeId)) WHERE active = 1')
@@ -41,13 +42,15 @@ export const getEvent = () => JSON.parse((db.prepare('SELECT value FROM settings
  }
  export const putSetting = (key: string, value: unknown) => db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, JSON.stringify(value))
  export const allParticipants = () => db.prepare(`
- SELECT p.*, COALESCE(bw.lineCount, 0) AS lines
+ SELECT p.*, COALESCE(bw.lineCount, 0) AS lines, am.updatedAt AS avatarUpdatedAt, CASE WHEN am.participantId IS NOT NULL THEN 1 ELSE 0 END AS hasPhoto
  FROM participants p
  LEFT JOIN (SELECT participantId, COUNT(*) AS lineCount FROM bingo_wins GROUP BY participantId) bw
  ON bw.participantId = p.id
+ LEFT JOIN (SELECT participantId, updatedAt FROM avatar_media) am
+ ON am.participantId = p.id
  WHERE p.active=1
  ORDER BY p.joinedAt
-`).all().map(({ pinHash: _pinHash, ...p }: any) => ({ ...p, simulated: Boolean(p.simulated), submitted: false }))
+`).all().map(({ pinHash: _pinHash, hasPhoto, avatarUpdatedAt, ...p }: any) => ({ ...p, avatar: hasPhoto ? 'custom' : p.avatar, avatarUrl: hasPhoto ? `/api/avatar/${p.id}?v=${avatarUpdatedAt || 0}` : null, simulated: Boolean(p.simulated), submitted: false }))
  export const getParticipant = (id: string) => {
  const row = db.prepare(`
   SELECT p.*, COALESCE(bw.lineCount, 0) AS lines
@@ -98,7 +101,12 @@ export const getEvent = () => JSON.parse((db.prepare('SELECT value FROM settings
  export const listAnswers = (qid: string) => db.prepare('SELECT * FROM answers WHERE questionId=?').all(qid) as any[]
  export const getLines = (id: string) => (db.prepare('SELECT lineIndex FROM bingo_wins WHERE participantId=?').all(id) as { lineIndex: number }[]).map(x => x.lineIndex)
  export const addLine = (id: string, line: number, at: number) => db.prepare('INSERT OR IGNORE INTO bingo_wins(participantId,lineIndex,at) VALUES(?,?,?)').run(id, line, at)
- export const listWins = () => db.prepare('SELECT participantId,lineIndex,at FROM bingo_wins ORDER BY at').all() as { participantId: string; lineIndex: number; at: number }[]
+ export const listWins = () => db.prepare(`
+ SELECT bw.participantId, bw.lineIndex, bw.at, COALESCE(p.name, 'Unknown') AS name
+ FROM bingo_wins bw
+ LEFT JOIN participants p ON p.id = bw.participantId AND p.active = 1
+ ORDER BY bw.at
+`).all() as { participantId: string; lineIndex: number; at: number; name: string }[]
  export const clearGame = () => {
  const tx = db.transaction(() => { db.exec('DELETE FROM answers; DELETE FROM bingo_wins; DELETE FROM boards; DELETE FROM sessions; DELETE FROM participants; DELETE FROM avatar_media;'); putSetting('wins', []); putEvent(initialEventState()) })
  tx()
@@ -108,8 +116,8 @@ export const getEvent = () => JSON.parse((db.prepare('SELECT value FROM settings
  export const setParticipantAvatar = (id: string, avatar: string) => db.prepare('UPDATE participants SET avatar=? WHERE id=?').run(avatar, id)
 
 /** Participant photo avatars (demo-only; strict limits enforced by the service before storage). */
- export const saveAvatarMedia = (participantId: string, data: Buffer, mime: string) => db.prepare('INSERT INTO avatar_media(participantId,data,mime) VALUES(?,?,?) ON CONFLICT(participantId) DO UPDATE SET data=excluded.data, mime=excluded.mime').run(participantId, data, mime)
- export const getAvatarMedia = (participantId: string) => db.prepare('SELECT data,mime FROM avatar_media WHERE participantId=?').get(participantId) as { data: Buffer; mime: string } | undefined
+ export const saveAvatarMedia = (participantId: string, data: Buffer, mime: string) => db.prepare('INSERT INTO avatar_media(participantId,data,mime,updatedAt) VALUES(?,?,?,?) ON CONFLICT(participantId) DO UPDATE SET data=excluded.data, mime=excluded.mime, updatedAt=excluded.updatedAt').run(participantId, data, mime, Date.now())
+ export const getAvatarMedia = (participantId: string) => db.prepare('SELECT data,mime,updatedAt FROM avatar_media WHERE participantId=?').get(participantId) as { data: Buffer; mime: string; updatedAt: number } | undefined
 
 /* ============================================================
  Presenter / question catalog (authoritative, host-editable)

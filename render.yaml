@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: ai-exchange-2026
+    runtime: node
+    plan: starter
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    disk:
+      name: ai-exchange-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_PATH
+        value: /var/data/demo.sqlite
+      - key: HOST_PIN
+        generateValue: true
+      - key: MAX_PARTICIPANTS
+        value: "1500"

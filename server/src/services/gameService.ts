@@ -1,4 +1,4 @@
-import { createHash, randomUUID, randomBytes } from 'node:crypto'
+import { createHash, randomUUID, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
  import { createBoard, markBoard, newCompletedLines } from './bingoService'
  import { bingoLeaderboard, quizLeaderboard, selectAwards } from './leaderboardService'
  import { scoreAnswer } from './scoringService'
@@ -15,17 +15,21 @@ import { createHash, randomUUID, randomBytes } from 'node:crypto'
 let timer: ReturnType<typeof setTimeout> | null = null
  let snapshotTimer: ReturnType<typeof setTimeout> | null = null
  let ioRef: any
+ let snapshotCache: { publicData: ReturnType<typeof computeSnapshotData>; hostQuestions: ReturnType<typeof questions>; publicQuestions: ReturnType<typeof questions> } | null = null
+ const invalidateSnapshot = () => { snapshotCache = null }
  const now = () => Date.now()
  const event = () => getEvent() as EventSession
- const setEvent = (e: EventSession) => { putEvent(e) }
+ const setEvent = (e: EventSession) => { putEvent(e); invalidateSnapshot() }
  const emitAll = () => {
  if (snapshotTimer) { clearTimeout(snapshotTimer); snapshotTimer = null }
+ invalidateSnapshot()
  if (!ioRef) return
  ioRef.emit('snapshot', getSnapshot(false))
  ioRef.to?.('hosts')?.emit('snapshot', getSnapshot(true))
  }
  /** Coalesce high-frequency broadcasts (join, answer, disconnect) so 500 concurrent users do not cause an O(N^2) broadcast storm. */
- export const scheduleSnapshot = (delayMs = 250) => {
+ export const scheduleSnapshot = (delayMs = 500) => {
+ invalidateSnapshot()
  if (!ioRef || snapshotTimer) return
  snapshotTimer = setTimeout(() => {
   snapshotTimer = null
@@ -45,8 +49,8 @@ const answerStats = (questionId: string) => {
  const fastestName = fastest ? getParticipant(fastest.participantId)?.name ?? null : null
  return { distribution, correctPercent: answers.length ? Math.round(correctCount / answers.length * 100) : 0, fastest: fastestName, correctIndex: q?.correctIndex ?? 0, explanation: q?.explanation ?? '' }
  }
- const finalizeAnswer = (participantId: string, choice: number | null, at: number, timedOut = false, skipPlayerPush = false) => {
- const e = event(); const q = getQuestion(e.questionId ?? '')
+ const finalizeAnswer = (participantId: string, choice: number | null, at: number, timedOut = false, skipPlayerPush = false, preloadedEvent?: EventSession, preloadedQuestion?: ReturnType<typeof getQuestion>) => {
+ const e = preloadedEvent ?? event(); const q = preloadedQuestion ?? getQuestion(e.questionId ?? '')
  if (!q || hasAnswer(participantId, q.id)) return false
  const p = getParticipant(participantId); if (!p) return false
  const responseMs = Math.max(0, Math.min(q.timeLimit * 1000, at - (e.startedAt ?? at)))
@@ -67,7 +71,7 @@ const answerStats = (questionId: string) => {
  const win = { participantId: p.id, name: p.name, lineCount: fresh.length, at }
  ioRef?.emit('bingo:new-winner', win)
  }
- if (!skipPlayerPush) ioRef?.to(`player:${p.id}`).emit('participant:state', playerView(p.id, true))
+ if (!skipPlayerPush) ioRef?.to(`player:${p.id}`).emit('participant:state', playerView(p.id, false))
  return true
  }
  const closeQuestion = () => {
@@ -77,7 +81,7 @@ const answerStats = (questionId: string) => {
  const unanswered = getUnansweredParticipants(q.id)
  if (unanswered.length) {
   const tx = db.transaction(() => {
-   for (const p of unanswered) finalizeAnswer(p.id, null, e.deadline ?? now(), true, true)
+   for (const p of unanswered) finalizeAnswer(p.id, null, e.deadline ?? now(), true, true, e, q)
   })
   tx()
  }
@@ -85,6 +89,15 @@ const answerStats = (questionId: string) => {
  setEvent(updated)
  const stats = answerStats(q.id)
  ioRef?.emit('question:result', { ...stats, questionId: q.id })
+ if (ioRef?.sockets?.sockets) {
+  for (const [, s] of ioRef.sockets.sockets) {
+   const pid = s.data?.participantId
+   if (pid) {
+    const view = playerView(pid, false)
+    if (view) s.emit('participant:state', view)
+   }
+  }
+ }
  emitAll()
  }
  const schedule = () => {
@@ -99,12 +112,49 @@ const answerStats = (questionId: string) => {
  const playedQuestionIds = listPlayedQuestionIds()
  return { ...e, remainingMs: current, connectedCount: connected, participantCount: getParticipantCount(), simulatedCount: getSimulatedCount(), submittedCount: e.questionId ? getAnswerCount(e.questionId) : 0, playedQuestionIds }
  }
- export const getSnapshot = (includeSecrets = false) => {
+ const computeSnapshotData = () => {
  const e = event()
  const participants = allParticipants()
  const board = quizLeaderboard(participants)
- const qs = questions().map(q => includeSecrets ? q : { ...q, correctIndex: -1 })
- return { event: publicEvent(), participants: participants.slice(0, 50), leaderBoard: board.slice(0, 20), bingoLeaderboard: bingoLeaderboard(participants).slice(0, 20), presenters: presenters(), questions: qs, winners: listWins().map(w => ({ participantId: w.participantId, name: getParticipant(w.participantId)?.name ?? 'Unknown', lineCount: 1, at: w.at })), result: e.phase === 'QUESTION_RESULT' || e.phase === 'LEADERBOARD' ? (e.questionId ? { ...answerStats(e.questionId), questionId: e.questionId } : null) : null, awards: e.phase === 'COMPLETED' ? awards() : null }
+ const totalBingoLines = participants.reduce((s, p) => s + (p.lines ?? 0), 0)
+ const rawWins = listWins()
+ const groupedWins: { participantId: string; name: string; lineCount: number; at: number }[] = []
+ for (const w of rawWins) {
+  const prev = groupedWins[groupedWins.length - 1]
+  if (prev && prev.participantId === w.participantId && prev.at === w.at) {
+   prev.lineCount += 1
+  } else {
+   groupedWins.push({ participantId: w.participantId, name: w.name, lineCount: 1, at: w.at })
+  }
+ }
+ return {
+  event: { ...publicEvent(), totalBingoLines },
+  participants: participants.slice(0, 50),
+  leaderBoard: board.slice(0, 20),
+  bingoLeaderboard: bingoLeaderboard(participants).slice(0, 20),
+  presenters: presenters(),
+  winners: groupedWins,
+  result: e.phase === 'QUESTION_RESULT' || e.phase === 'LEADERBOARD' ? (e.questionId ? { ...answerStats(e.questionId), questionId: e.questionId } : null) : null,
+  awards: e.phase === 'COMPLETED' ? selectAwards(participants, rawWins) : null,
+ }
+ }
+ const buildSnapshotCache = () => {
+ const publicData = computeSnapshotData()
+ const hostQuestions = questions()
+ const publicQuestions = hostQuestions.map(q => ({ ...q, correctIndex: -1 }))
+ snapshotCache = { publicData, hostQuestions, publicQuestions }
+ return snapshotCache
+ }
+ export const getSnapshot = (includeSecrets = false) => {
+ const cached = snapshotCache ?? buildSnapshotCache()
+ const e = cached.publicData.event
+ const remainingMs = e.phase === 'QUESTION_ACTIVE' && e.timerRunning ? Math.max(0, (e.deadline ?? now()) - now()) : e.remainingMs
+ const connectedCount = ioRef?.engine?.clientsCount ?? 0
+ return {
+  ...cached.publicData,
+  event: { ...e, remainingMs, connectedCount },
+  questions: includeSecrets ? cached.hostQuestions : cached.publicQuestions,
+ }
  }
  export const reconnectPlayer = (token: string) => { const row = participantForToken(token); return row ? getPlayer(row.participantId) : null }
  export type JoinStatus = 'PLAYER_CREATED' | 'PLAYER_RESUMED' | 'PLAYER_ALREADY_ACTIVE' | 'INVALID_ID' | 'INVALID_PIN' | 'PIN_REQUIRED' | 'EVENT_NOT_ACTIVE'
@@ -125,7 +175,27 @@ const answerStats = (questionId: string) => {
  export const isValidParticipantId = (id: string) => Boolean(id) && id.length <= ID_MAX_LENGTH && ID_PATTERN.test(id)
  export const normalizePin = (raw: unknown) => (typeof raw === 'string' || typeof raw === 'number' ? String(raw).trim() : '')
  export const isValidPin = (pin: string) => PIN_PATTERN.test(pin)
- const hashPin = (participantId: string, pin: string) => createHash('sha256').update(`${participantId}:${pin}`).digest('hex')
+ export const MAX_PARTICIPANTS = Number(process.env.MAX_PARTICIPANTS ?? 1500)
+ const pinFailures = new Map<string, { count: number; lockedUntil: number }>()
+ const hashPin = (_participantId: string, pin: string) => {
+  const salt = randomBytes(16).toString('hex')
+  const derived = scryptSync(pin, salt, 32).toString('hex')
+  return `scrypt:${salt}:${derived}`
+ }
+ const verifyPin = (participantId: string, pin: string, storedHash: string): boolean => {
+  if (!storedHash) return false
+  if (storedHash.startsWith('scrypt:')) {
+   const parts = storedHash.split(':')
+   if (parts.length !== 3) return false
+   const derived = scryptSync(pin, parts[1], 32)
+   const expected = Buffer.from(parts[2], 'hex')
+   return derived.length === expected.length && timingSafeEqual(derived, expected)
+  }
+  // Legacy sha256 fallback
+  const legacy = Buffer.from(createHash('sha256').update(`${participantId}:${pin}`).digest('hex'), 'hex')
+  const expected = Buffer.from(storedHash, 'hex')
+  return legacy.length === expected.length && timingSafeEqual(legacy, expected)
+ }
 
 const resumeSession = (participantId: string) => {
  let row = getSessionByParticipant(participantId)
@@ -156,14 +226,21 @@ const resumeSession = (participantId: string) => {
  const existing = getParticipantByEmployee(id)
  if (existing) {
   if (!simulated && existing.pinHash) {
+   const key = id.toLowerCase()
+   const failState = pinFailures.get(key)
+   if (failState && failState.lockedUntil > now()) return { status: 'INVALID_PIN' }
    if (!cleanPin) return { status: 'PIN_REQUIRED' }
-   if (hashPin(existing.id, cleanPin) !== existing.pinHash) return { status: 'INVALID_PIN' }
-  } else if (!simulated && cleanPin && !existing.pinHash) {
-   updateParticipantPin(existing.id, hashPin(existing.id, cleanPin))
+   if (!verifyPin(existing.id, cleanPin, existing.pinHash)) {
+    const nextCount = (failState?.count ?? 0) + 1
+    pinFailures.set(key, { count: nextCount, lockedUntil: nextCount >= 5 ? now() + 60_000 : 0 })
+    return { status: 'INVALID_PIN' }
+   }
+   pinFailures.delete(key)
   }
   return { status: 'PLAYER_RESUMED', token: resumeSession(existing.id), ...getPlayer(existing.id)!, avatar: participantAvatar(existing.id) }
  }
 
+ if (getParticipantCount() >= MAX_PARTICIPANTS) throw new Error('This event has reached the maximum participant capacity.')
  const pid = randomUUID(); const token = randomBytes(32).toString('hex')
  const pinHash = !simulated && cleanPin ? hashPin(pid, cleanPin) : ''
  try {
@@ -173,12 +250,13 @@ const resumeSession = (participantId: string) => {
  if (error?.code === 'SQLITE_CONSTRAINT_UNIQUE') {
  const winner = getParticipantByEmployee(id)
  if (winner) {
-  if (!simulated && winner.pinHash && (!cleanPin || hashPin(winner.id, cleanPin) !== winner.pinHash)) return { status: 'INVALID_PIN' }
+  if (!simulated && winner.pinHash && (!cleanPin || !verifyPin(winner.id, cleanPin, winner.pinHash))) return { status: 'INVALID_PIN' }
   return { status: 'PLAYER_ALREADY_ACTIVE', token: resumeSession(winner.id), ...getPlayer(winner.id)!, avatar: participantAvatar(winner.id) }
  }
  }
  throw error
  }
+ invalidateSnapshot()
  const player = getPlayer(pid)!
  return { status: 'PLAYER_CREATED', token, ...player, avatar: participantAvatar(pid) }
  }
@@ -194,13 +272,20 @@ const resumeSession = (participantId: string) => {
  const media = getAvatarMedia(participantId)
  return media ? `data:${media.mime};base64,${media.data.toString('base64')}` : null
  }
+ /** Lightweight HTTP path for a participant's photo (cache-busted by updatedAt) to avoid sending Base64 over WebSocket. */
+ export const participantAvatarPath = (participantId: string): string | null => {
+ const media = getAvatarMedia(participantId)
+ return media ? `/api/avatar/${participantId}?v=${media.updatedAt || 0}` : null
+ }
 
 export const answer = (participantId: string, questionId: string, choice: number) => {
  const e = event(); if (e.phase !== 'QUESTION_ACTIVE' || e.questionId !== questionId) throw new Error('This question is not accepting answers.')
  if (e.deadline !== null && now() >= e.deadline) { closeQuestion(); throw new Error('The answer window has closed.') }
  const q = getQuestion(questionId); if (!q || !Number.isInteger(choice) || choice < 0 || choice > 3) throw new Error('Invalid answer choice.')
  if (!finalizeAnswer(participantId, choice, now())) throw new Error('You have already answered this question.')
- scheduleSnapshot()
+ invalidateSnapshot()
+ ioRef?.emit('question:submitted-count', { submittedCount: getAnswerCount(questionId) })
+ scheduleSnapshot(500)
  return getPlayer(participantId)
  }
  export const setIo = (io: any) => { ioRef = io; restoreTimer() }
@@ -217,7 +302,7 @@ export const answer = (participantId: string, questionId: string, choice: number
  if (!q) throw new Error('No question selected for this segment.')
  if (q.presenterId !== e.presenterId) throw new Error('Choose this question’s presentation segment first.')
  if (e.phase === 'QUESTION_ACTIVE') throw new Error('Reveal or close the current question before starting another.')
- const played = (id: string) => allParticipants().some(p => hasAnswer(p.id, id))
+ const played = (id: string) => getAnswerCount(id) > 0
  if (played(q.id)) {
  if (questionId) throw new Error('This question has already been played. Select the next question or reset the demo.')
  const idx = segmentQuestions.findIndex(x => !played(x.id))
@@ -231,7 +316,7 @@ export const answer = (participantId: string, questionId: string, choice: number
  export const resumeTimer = () => { const e = event(); assertHostAction(e.phase, 'resumeTimer'); if (e.timerRunning) return; const deadline = now() + (e.remainingMs ?? 0); setEvent({ ...e, timerRunning: true, deadline }); schedule(); emitAll() }
  export const reveal = () => { const e = event(); assertHostAction(e.phase, 'revealAnswer'); closeQuestion() }
  export const showLeaderboard = () => { const e = event(); assertHostAction(e.phase, 'showLeaderboard'); setEvent({ ...e, phase: 'LEADERBOARD' }); emitAll() }
- export const nextQuestion = () => { const e = event(); assertHostAction(e.phase, 'nextQuestion'); if (!e.presenterId) throw new Error('Select a presentation segment first.'); const next = questions().filter(q => q.presenterId === e.presenterId)[e.questionIndex + 1]; if (next) { setEvent({ ...e, phase: 'PRESENTATION', questionId: null, timerRunning: false, deadline: null, remainingMs: null }); emitAll() } else { const presentersList = presenters(); const presenter = presentersList.findIndex(p => p.id === e.presenterId); const following = presentersList[presenter + 1]; if (following) selectSegment(following.id); else endEvent() } }
+ export const nextQuestion = () => { const e = event(); assertHostAction(e.phase, 'nextQuestion'); if (!e.presenterId) throw new Error('Select a presentation segment first.'); const next = questions().filter(q => q.presenterId === e.presenterId)[e.questionIndex + 1]; if (next) { setEvent({ ...e, phase: 'PRESENTATION', questionIndex: e.questionIndex + 1, questionId: null, timerRunning: false, deadline: null, remainingMs: null }); emitAll() } else { const presentersList = presenters(); const presenter = presentersList.findIndex(p => p.id === e.presenterId); const following = presentersList[presenter + 1]; if (following) selectSegment(following.id); else endEvent() } }
  export const endEvent = () => {
  const e = event(); assertHostAction(e.phase, 'endEvent')
  if (e.phase === 'QUESTION_ACTIVE') closeQuestion()
@@ -239,14 +324,14 @@ export const answer = (participantId: string, questionId: string, choice: number
  setEvent({ ...e, phase: 'COMPLETED', timerRunning: false, deadline: null, remainingMs: null, awardCeremony: e.awardCeremony ?? 'AWARDS_READY' })
  ioRef?.emit('event:completed', awards); emitAll()
  }
- export const resetDemo = () => { const e = event(); assertHostAction(e.phase, 'resetDemo'); if (timer) clearTimeout(timer); timer = null; clearGame(); ioRef?.emit('participant:cleared', { reason: 'reset' }); ioRef?.emit('event:reset', true); emitAll() }
+ export const resetDemo = () => { const e = event(); assertHostAction(e.phase, 'resetDemo'); if (timer) clearTimeout(timer); timer = null; pinFailures.clear(); clearGame(); invalidateSnapshot(); ioRef?.emit('participant:cleared', { reason: 'reset' }); ioRef?.emit('event:reset', true); emitAll() }
  export const addSimulated = (count: number) => {
  assertHostAction(event().phase, 'addSimulated')
  const added = [] as string[]
  for (let i = 0; i < Math.min(count, 50); i++) { let n = allParticipants().filter(p => p.simulated).length + 1; let employeeId = `DEMO-${String(n).padStart(3, '0')}`; while (getParticipantByEmployee(employeeId)) { n++; employeeId = `DEMO-${String(n).padStart(3, '0')}` } const p = joinPlayer(`Demo Player ${String(n).padStart(2, '0')}`, employeeId, true) as { participant: { id: string } }; added.push(p.participant.id) }
  emitAll(); return added
  }
- export const removeSimulated = () => { assertHostAction(event().phase, 'removeSimulated'); const ids = allParticipants().filter(p => p.simulated).map(p => p.id); const tx = db.transaction(() => { for (const id of ids) { db.prepare('DELETE FROM sessions WHERE participantId=?').run(id); deleteAvatarMedia(id); deactivateParticipant(id) } }); tx(); ioRef?.emit('participant:cleared', { reason: 'removed' }); emitAll() }
+ export const removeSimulated = () => { assertHostAction(event().phase, 'removeSimulated'); const ids = allParticipants().filter(p => p.simulated).map(p => p.id); const tx = db.transaction(() => { for (const id of ids) { db.prepare('DELETE FROM sessions WHERE participantId=?').run(id); deleteAvatarMedia(id); deactivateParticipant(id) } }); tx(); for (const id of ids) ioRef?.to?.(`player:${id}`)?.emit?.('participant:cleared', { reason: 'removed' }); emitAll() }
  export const simulateAnswers = (accuracy: number, minSeconds = 2, maxSeconds = 18) => {
  const e = event(); assertHostAction(e.phase, 'simulateAnswers')
  if (e.phase !== 'QUESTION_ACTIVE' || !e.questionId) throw new Error('Start a question before simulating answers.')
@@ -267,7 +352,7 @@ export const answer = (participantId: string, questionId: string, choice: number
  let answerResult = null
  if (answerRow && (forceReveal || e.phase === 'QUESTION_RESULT' || e.phase === 'LEADERBOARD' || e.phase === 'COMPLETED')) answerResult = { ...answerStats(e.questionId!), choice: answerRow.choice as number | null, isCorrect: Boolean(answerRow.correct), baseScore: answerRow.baseScore, streakBonus: answerRow.streakBonus, earned: answerRow.earned }
  const rank = getParticipantRank(player.participant)
- return { ...player, answerQuestionId: e.questionId, answerSubmitted: Boolean(answerRow), answerResult, rank, avatar: participantAvatar(participantId), avatarUrl: participantAvatarUrl(participantId) }
+ return { ...player, answerQuestionId: e.questionId, answerSubmitted: Boolean(answerRow), answerResult, rank, avatar: participantAvatar(participantId), avatarUrl: participantAvatarPath(participantId) }
  }
  export const awards = () => selectAwards(allParticipants(), listWins())
  export const eventState = () => publicEvent()
@@ -276,7 +361,8 @@ export const answer = (participantId: string, questionId: string, choice: number
 /** Change a participant's avatar (built-in ID or photo payload). Targeted event. */
  export const updateAvatar = (participantId: string, payload: unknown) => {
  const result = setAvatar(participantId, payload)
- ioRef?.to(`player:${participantId}`).emit('participant:avatar', { avatar: result.avatar, custom: result.custom, avatarUrl: participantAvatarUrl(participantId) })
+ invalidateSnapshot()
+ ioRef?.to(`player:${participantId}`).emit('participant:avatar', { avatar: result.avatar, custom: result.custom, avatarUrl: participantAvatarPath(participantId) })
  return result
  }
 

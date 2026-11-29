@@ -62,6 +62,7 @@ const AVATAR_MAX_BYTES = 200 * 1024
  })
 
 export function JoinPage() {
+ const [name, setName] = useState('')
  const [employeeId, setEmployeeId] = useState('')
  const [pin, setPin] = useState('')
  const [error, setError] = useState('')
@@ -93,9 +94,10 @@ export function JoinPage() {
  setError(''); setInfo('')
  setBusy(demo ? 'demo' : 'join')
  const randomTag = () => (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID().slice(0, 8) : Math.random().toString(36).slice(2, 10))
+ const randomPin = () => String(Math.floor(100000 + Math.random() * 900000))
  const payload: Record<string, unknown> = demo
- ? { name: `Guest ${Math.floor(100 + Math.random() * 900)}`, employeeId: `GUEST-${randomTag()}` }
- : { employeeId: id, pin: cleanPin }
+ ? { name: `Guest ${Math.floor(100 + Math.random() * 900)}`, employeeId: `GUEST-${randomTag()}`, pin: randomPin() }
+ : { name: name.trim(), employeeId: id, pin: cleanPin }
  if (customAvatar) { payload.avatarData = customAvatar.data; payload.avatarMime = customAvatar.mime }
  else { payload.avatar = avatar }
  void emitWithAck<{ status: string; token: string; participant: { id: string } }>('participant:join', payload).then(result => {
@@ -159,6 +161,7 @@ export function JoinPage() {
  <h2>Join the game</h2>
  <p className="muted">Enter your ID and pick an avatar to get your personal Bingo board.</p>
  <form onSubmit={e => { e.preventDefault(); join() }}>
+ <label>{en.name} <small className="muted">(optional)</small><input value={name} onChange={e => setName(e.target.value)} placeholder="e.g. Alex Morgan" maxLength={64} autoComplete="name" aria-label={en.name}/></label>
  <label>{en.id}<input value={employeeId} onChange={e => setEmployeeId(e.target.value)} placeholder={en.idPlaceholder} required maxLength={ID_MAX_LENGTH} autoComplete="off" spellCheck={false} aria-label={en.id} aria-describedby={error ? 'id-error' : undefined}/></label>
  <label>Personal PIN (1–6 digits)<input type="password" value={pin} onChange={e => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="e.g. 123456" required inputMode="numeric" pattern="[0-9]*" maxLength={6} autoComplete="off" aria-label="Personal PIN (1–6 digits)"/><small className="muted">Remember this PIN to log back in with the same ID.</small></label>
  <div className="avatar-pick">

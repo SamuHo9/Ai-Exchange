@@ -41,6 +41,9 @@ export function useGame() {
    if (prev.answerQuestionId !== qid) {
     return { ...prev, answerQuestionId: qid, answerSubmitted: false, answerResult: null }
    }
+   if (value.event?.phase === 'QUESTION_RESULT' && prev.answerSubmitted && !prev.answerResult) {
+    socket.emit('participant:subscribe', prev.participant.id)
+   }
    return prev
   })
  }
@@ -61,14 +64,17 @@ export function useGame() {
  }
  socket.on('snapshot', onSnap); socket.on('participant:state', onPlayer); socket.on('participant:avatar', onAvatar); socket.on('action:error', onError); socket.on('participant:cleared', onCleared)
  socket.on('connect', onConnect); socket.on('disconnect', onDisconnect)
+ const onSubmittedCount = (value: { submittedCount: number }) => {
+  setSnapshot(prev => prev ? { ...prev, event: { ...prev.event, submittedCount: value.submittedCount } } : prev)
+ }
+ socket.on('question:submitted-count', onSubmittedCount)
  const onVisible = () => {
   if (document.visibilityState !== 'visible') return
   if (!socket.connected) socket.connect()
-  else restoreSession(setPlayer)
  }
  document.addEventListener('visibilitychange', onVisible)
- onConnect()
- return () => { socket.off('snapshot', onSnap); socket.off('participant:state', onPlayer); socket.off('participant:avatar', onAvatar); socket.off('action:error', onError); socket.off('participant:cleared', onCleared); socket.off('connect', onConnect); socket.off('disconnect', onDisconnect); document.removeEventListener('visibilitychange', onVisible) }
+ if (socket.connected) onConnect()
+ return () => { socket.off('snapshot', onSnap); socket.off('participant:state', onPlayer); socket.off('participant:avatar', onAvatar); socket.off('action:error', onError); socket.off('participant:cleared', onCleared); socket.off('question:submitted-count', onSubmittedCount); socket.off('connect', onConnect); socket.off('disconnect', onDisconnect); document.removeEventListener('visibilitychange', onVisible) }
  }, [])
  return { snapshot, player, connected, message, setMessage }
  }

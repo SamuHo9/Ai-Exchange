@@ -1,0 +1,14 @@
+node_modules/
+dist/
+data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+tests/.tmp-*
+.env
+.env.*
+!.env.example
+.git/
+*.log
+*.tsbuildinfo
+orca_share_media*.txt
