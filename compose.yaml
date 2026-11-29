@@ -1,0 +1,15 @@
+services:
+  app:
+    build: .
+    image: ai-exchange-2026
+    container_name: ai-exchange
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    env_file:
+      - .env
+    volumes:
+      - ai_exchange_data:/app/data
+
+volumes:
+  ai_exchange_data:
